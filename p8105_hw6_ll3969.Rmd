@@ -2,12 +2,14 @@
 title: "HW6"
 author: "Lauren Littig"
 date: "2026-11-28"
-output: github_document
+output: html_document
 ---
 
 ```{r}
 library(tidyverse)
 ```
+
+# Problem 1
 
 ```{r}
 hom_df = read_csv("data/homicide-data.csv") |> 
@@ -165,6 +167,18 @@ ratio_results |>
   ) +
   theme_minimal()
 
+ratio_results |>
+  ggplot(aes(x = beta_ratio)) +
+  geom_density() +
+  coord_cartesian(xlim = c(-10000, 10000)) +
+  labs(
+    title = "Bootstrap Distribution of the Coefficient Ratio",
+    subtitle = "Zoomed in to show the central distribution",
+    x = "Ratio of Regression Coefficients",
+    y = "Density"
+  ) +
+  theme_minimal()
+
 # Calculate 95% CIs
 
 rsquared_results |>
@@ -182,3 +196,152 @@ ratio_results |>
   knitr::kable(digits = 4)
 ```
 
+The bootstrap distribution of R^2 is unimodal and slightly left-skewed, with estimates concentrated around 0.91. The relatively narrow 95% bootstrap CI (0.8942–0.9277) suggests that the proportion of variation in maximum temperature explained by minimum temperature and precipitation is relatively stable across bootstrap samples.
+
+The bootstrap distribution of the ratio of regression coefficients is characterized by extreme values and long tails. This is likely attributable to the estimated coefficient for precipitation approaching zero in some bootstrap samples, resulting in large positive or negative ratios. The wide 95% bootstrap percentile confidence interval (−5,616.445 to 4,586.923) reflects the instability of this quantity across bootstrap samples.
+
+# Problem 3
+
+```{r}
+bw_df = read_csv("data/birthweight.csv") |> 
+  janitor::clean_names() |> 
+  mutate(
+    babysex = case_match(
+      babysex,
+      1 ~ "male",
+      2 ~ "female"
+    ),
+    frace = case_match(
+      frace,
+      1 ~ "White",
+      2 ~ "Black",
+      3 ~ "Asian",
+      4 ~ "Puerto Rican",
+      8 ~ "Other",
+      9 ~ "Unknown"
+    ),
+    mrace = case_match(
+      mrace,
+      1 ~ "White",
+      2 ~ "Black",
+      3 ~ "Asian",
+      4 ~ "Puerto Rican",
+      8 ~ "Other"
+    ),
+    malform = case_match(
+      malform,
+      0 ~ "absent",
+      1 ~ "present"
+    ),
+    across(c(babysex, frace, mrace, malform), as.factor)
+  )
+
+glimpse(bw_df)
+
+# check for missing data
+
+bw_df |> 
+  summarize(
+    across(everything(), \(x) sum(is.na(x)))
+  )
+
+sum(is.na(bw_df))
+```
+
+There are no missing values in the dataset.
+
+```{r}
+bw_fit =
+  lm(bwt ~ babysex + bhead + blength + fincome + gaweeks + ppbmi + wtgain + smoken, data = bw_df)
+
+bw_fit
+
+bw_fit |>
+  broom::tidy() |>
+  knitr::kable(digits = 3)
+
+bw_df |>
+  modelr::add_predictions(bw_fit) |>
+  modelr::add_residuals(bw_fit) |>
+  ggplot(aes(x = pred, y = resid)) +
+  geom_point(alpha = 0.3) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  labs(
+    title = "Residuals vs. Fitted Values",
+    x = "Predicted Birthweight (g)",
+    y = "Residuals (g)"
+  ) +
+  theme_minimal()
+```
+
+I used a hypothesis-driven approach to select predictors of birthweight. I included infant characteristics (sex, head circumference, and length), gestational age, monthly family income, and maternal characteristics (pre-pregnancy BMI, weight gain during pregnancy, and smoking during pregnancy). These variables were selected based on their plausible relationships with fetal growth and birthweight.
+
+Residuals are generally centered around zero for observations with fitted birthweights near the center of the distribution. However, several large positive residuals are observed at lower fitted birthweights, suggesting that the model tends to underestimate birthweight for some infants with low predicted birthweights. The variability of the residuals also appears to differ across fitted values, suggesting potential violations of the linear regression assumptions.
+
+```{r}
+set.seed(1)
+
+cv_df =
+  bw_df |>
+  modelr::crossv_mc(100) |>
+  mutate(
+    train = map(train, as_tibble),
+    test = map(test, as_tibble)
+  ) |>
+  mutate(
+    proposed_mod = map(train, \(df) lm(
+      bwt ~ babysex + bhead + blength + fincome +
+        gaweeks + ppbmi + wtgain + smoken,
+        data = df
+    )),
+    main_mod = map(train, \(df) lm(
+      bwt ~ blength + gaweeks,
+      data = df
+    )),
+    interaction_mod = map(train, \(df) lm(
+      bwt ~ bhead * blength * babysex,
+      data = df
+    ))
+  ) |>
+  mutate(
+    rmse_proposed = map2_dbl(
+      proposed_mod, test, modelr::rmse
+    ),
+    rmse_main = map2_dbl(
+      main_mod, test, modelr::rmse
+    ),
+    rmse_interaction = map2_dbl(
+      interaction_mod, test, modelr::rmse
+    )
+  )
+
+
+cv_results =
+  cv_df |>
+  select(starts_with("rmse")) |>
+  pivot_longer(
+    everything(),
+    names_to = "model",
+    values_to = "rmse",
+    names_prefix = "rmse_"
+  ) |>
+  mutate(
+    model = fct_inorder(model)
+  )
+
+cv_results |>
+  ggplot(aes(x = model, y = rmse)) +
+  geom_violin() +
+  labs(
+    title = "Cross-Validated Prediction Error by Model",
+    x = "Regression Model",
+    y = "RMSE (g)"
+  ) +
+  theme_minimal()
+```
+
+To compare the predictive performance of the three models, I conducted Monte Carlo cross-validation using 100 random training and testing splits. The proposed model had the lowest cross-validated RMSE, followed by the interaction model and the main effects model, suggesting that incorporating additional infant, maternal, and socioeconomic characteristics improves the out-of-sample prediction of birthweight.
